@@ -15,6 +15,7 @@
 
 #ifdef ARDUINO_ARCH_STM32
 #include "usbd_hid_composite_if.h"
+#include "dac_cv_manager.h"
 #endif
 
 #include <Arduino.h>
@@ -26,6 +27,51 @@ extern BLECharacteristic* input_mouse; // Déclaration externe pour input_mouse
 extern bool isBleConnected; // Déclaration externe pour isBleConnected
 #endif
 
+#ifdef ARDUINO_ARCH_STM32
+/**
+ * @brief Initialise le DAC pour les sorties CV (supprimé - maintenant dans dac_cv_manager)
+ */
+#endif
+
+#ifdef ARDUINO_ARCH_STM32
+/**
+ * @brief Écrit une valeur sur le DAC (supprimé - maintenant dans dac_cv_manager)
+ */
+#endif
+
+/**
+ * @brief Remet les valeurs CV au centre (redirect vers dac_cv_manager).
+ */
+void hid_mouse_reset_cv_values(void) {
+#ifdef ARDUINO_ARCH_STM32
+    dac_cv_reset_values();
+#endif
+}
+
+/**
+ * @brief Obtient la valeur CV1 actuelle (redirect vers dac_cv_manager).
+ * @return Valeur DAC actuelle pour CV1 (0-4095)
+ */
+uint16_t hid_mouse_get_cv1_value(void) {
+#ifdef ARDUINO_ARCH_STM32
+    return dac_cv_get_cv1_value();
+#else
+    return 0;
+#endif
+}
+
+/**
+ * @brief Obtient la valeur CV2 actuelle (redirect vers dac_cv_manager).
+ * @return Valeur DAC actuelle pour CV2 (0-4095)
+ */
+uint16_t hid_mouse_get_cv2_value(void) {
+#ifdef ARDUINO_ARCH_STM32
+    return dac_cv_get_cv2_value();
+#else
+    return 0;
+#endif
+}
+
 /**
  * @brief Initialise la souris HID.
  */
@@ -33,7 +79,11 @@ void hid_mouse_init() {
 #ifdef ARDUINO_ARCH_STM32
     Serial.println("Initialisation de la souris HID USB...");
     HID_Composite_Init(HID_MOUSE);
-    Serial.println("Souris HID USB initialisée.");
+    
+    // Initialisation du gestionnaire DAC/CV centralisé
+    dac_cv_manager_init();
+    
+    Serial.println("Souris HID USB et gestionnaire DAC/CV initialisés.");
 #endif
 
 #ifdef ARDUINO_ARCH_ESP32
@@ -49,6 +99,10 @@ void hid_mouse_init() {
 void hid_mouse_close() {
 #ifdef ARDUINO_ARCH_STM32
     Serial.println("Fermeture de la souris HID USB...");
+    
+    // Fermeture du gestionnaire DAC/CV
+    dac_cv_manager_deinit();
+    
     HID_Composite_DeInit(HID_MOUSE);
     Serial.println("Souris HID USB fermée.");
 #endif
@@ -74,12 +128,40 @@ void hid_mouse_send_report(bool button, int8_t offset_x, int8_t offset_y) {
     m[2] = offset_y; // Déplacement vertical
     m[3] = 0; // Réservé
 
+    // Fonction CV / GATE souris avec gestionnaire DAC centralisé
+#ifdef ARDUINO_ARCH_STM32
+    // Mise à jour des valeurs CV via le gestionnaire centralisé
+    dac_cv_update_cumulative(offset_x, offset_y);
+    
+    // Contrôle du signal GATE via le gestionnaire centralisé
+    dac_cv_set_gate(button);
+    
+    // Mise à jour de la modulation FM basée sur les mouvements souris
+    dac_cv_update_fm_modulation(offset_x, offset_y);
+#endif
+
     Serial.print("Envoi du rapport HID souris - Bouton: ");
     Serial.print(button);
     Serial.print(", X: ");
     Serial.print(offset_x);
     Serial.print(", Y: ");
     Serial.println(offset_y);
+    
+#ifdef ARDUINO_ARCH_STM32
+    // Obtention des valeurs actuelles pour debug
+    uint16_t cv1_val = dac_cv_get_cv1_value();
+    uint16_t cv2_val = dac_cv_get_cv2_value();
+    
+    Serial.print("CV1 cumulé (X): ");
+    Serial.print(cv1_val);
+    Serial.print(" (");
+    Serial.print((float)(cv1_val * 3.3 / 4095.0), 2);
+    Serial.print("V), CV2 cumulé (Y): ");
+    Serial.print(cv2_val);
+    Serial.print(" (");
+    Serial.print((float)(cv2_val * 3.3 / 4095.0), 2);
+    Serial.println("V)");
+#endif
 
 #ifdef ARDUINO_ARCH_STM32
     HID_Composite_mouse_sendReport(m, 4);

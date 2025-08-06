@@ -75,7 +75,9 @@ Périphérique ADB data <------+------------------+---> ADB_PIN (ESP32: GPIO2, S
 ## 🌟 Fonctionnalités actuelles
 
 - **Clavier USB HID** : Conversion des touches ADB en rapports HID USB, avec gestion des modificateurs (Shift, Ctrl, etc.) et des touches spéciales (Caps Lock, Num Lock).  
+- **Clavier Musical CV/GATE Polyphonique** (STM32F3 uniquement) : Synthétiseur 2-voix avec portamento sinusoïdal et modulation FM par souris.
 - **Souris USB HID** : Conversion des mouvements et clics ADB en rapports HID USB.  
+- **Sorties CV/GATE** (STM32F3 uniquement) : Conversion des mouvements de souris en signaux CV cumulatifs via DAC 12-bit + signal GATE pour synthétiseurs modulaires.
 - **Gestion des LEDs** : Les LEDs Caps Lock et Num Lock fonctionnent comme par magie.  
 - **Compatibilité HID** : Utilisation de `HID_Composite` pour gérer les rapports HID.  
 
@@ -140,7 +142,22 @@ Le projet utilise des définitions spécifiques pour configurer les pins en fonc
   - **ESP32** : Pin `4` (Devkit Wemos).  
   - **STM32** : Pin `PC13`.  
 
+### Configuration CV/GATE (STM32F3 Discovery uniquement)
+- `#define DAC_CV1_CHANNEL` : Canal DAC pour CV1 (axe X) - **PA4**
+- `#define DAC_CV2_CHANNEL` : Canal DAC pour CV2 (axe Y) - **PA5**  
+- `#define GATE_PIN` : Pin pour signal GATE (bouton souris) - **PA0**
+- `#define CV_STEP_SIZE 8` : Sensibilité des mouvements CV (modifiable)
+
 Ces définitions permettent une compatibilité multi-plateforme en adaptant automatiquement les pins selon la carte utilisée.
+
+---
+
+## 📖 Documentation supplémentaire
+
+- **[Configuration CV/GATE pour souris](CV_GATE_README.md)** : Guide détaillé pour l'utilisation des sorties CV/GATE avec les mouvements de souris
+- **[Configuration Clavier Musical Polyphonique](KEYBOARD_CV_README.md)** : Guide complet pour utiliser le clavier comme synthétiseur 2-voix avec modulation pitch
+- **[Modulation CV Avancée](CV_MODULATION_README.md)** : Documentation technique du système de portamento sinusoïdal et modulation FM
+- **[Spécifications du logo](lib/logo-specifications.md)** : Directives pour l'utilisation du logo du projet
 
 ---
 
@@ -175,6 +192,9 @@ Ce projet est actuellement en **beta**.
 - [x] Faire fonctionner la souris.  
 - [x] Gérer plusieurs périphériques ADB simultanément.
 - [x] Ajouter le support Bluetooth pour le clavier.  
+- [x] Implémenter les sorties CV/GATE pour STM32F3.
+- [ ] Ajouter un bouton de reset CV/GATE.
+- [ ] Implémenter des modes CV alternatifs (LFO, séquences).
 - [ ] Ajouter le support Bluetooth pour la souris.  
 - [ ] Ajouter le support d'autres périphériques ADB (tablettes graphiques, trackballs, etc.).
 - [ ] Ajouter le support d'un écran OLED pour afficher des informations sur l'état de la connexion.

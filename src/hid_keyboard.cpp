@@ -15,6 +15,7 @@
 #include "hid_keyboard.h"
 #ifdef ARDUINO_ARCH_STM32
 #include "usbd_hid_composite_if.h"
+#include "dac_cv_manager.h" // Gestionnaire centralisé DAC/CV/GATE
 #endif
 #ifdef ARDUINO_ARCH_ESP32
 #include <BLEHIDDevice.h> // Ajout de l'inclusion manquante pour BLECharacteristic
@@ -80,6 +81,11 @@ void hid_keyboard_send_report(hid_key_report *report) {
   Serial.println();
 
 #ifdef ARDUINO_ARCH_STM32
+  // Traitement CV pour clavier musical
+  #ifdef KEYBOARD_CV_ENABLED
+  hid_keyboard_process_cv_output(report);
+  #endif
+  
   HID_Composite_keyboard_sendReport(buf, 8);
 #endif
 
@@ -259,3 +265,172 @@ bool hid_keyboard_update_modifier_in_report(hid_key_report *report,
   Serial.println("Modificateur inconnu.");
   return false; // Aucun changement
 }
+
+#ifdef ARDUINO_ARCH_STM32
+#ifdef KEYBOARD_CV_ENABLED
+
+// Variables pour le suivi des notes jouées (polyphonie partielle)
+static uint8_t last_played_note_cv1 = 255; // 255 = aucune note sur CV1
+static uint8_t last_played_note_cv2 = 255; // 255 = aucune note sur CV2
+static bool gate_active = false;
+
+/**
+ * @brief Table de correspondance ADB vers notes MIDI
+ * Mapping inspiré du layout QWERTY comme clavier de piano
+ */
+static const struct {
+    uint8_t adb_key;
+    uint8_t midi_note;
+    uint8_t cv_channel; // 1 = CV1, 2 = CV2
+} adb_to_midi_map[] = {
+    // Rangée du bas (touches blanches) - Do à Si → CV1 (voix principale)
+    {0x00, KEY_NOTE_C4, 1},      // A = Do
+    {0x01, KEY_NOTE_D4, 1},      // S = Ré  
+    {0x02, KEY_NOTE_E4, 1},      // D = Mi
+    {0x03, KEY_NOTE_F4, 1},      // F = Fa
+    {0x04, KEY_NOTE_G4, 1},      // G = Sol
+    {0x05, KEY_NOTE_A4, 1},      // H = La
+    {0x06, KEY_NOTE_B4, 1},      // J = Si
+    
+    // Rangée du haut (touches noires - dièses) → CV2 (voix harmonique)
+    {0x0C, KEY_NOTE_C4_SHARP, 2}, // Q = Do#
+    {0x0D, KEY_NOTE_D4_SHARP, 2}, // W = Ré#
+    {0x0F, KEY_NOTE_F4_SHARP, 2}, // R = Fa# (pas de Mi#)
+    {0x10, KEY_NOTE_G4_SHARP, 2}, // T = Sol#
+    {0x11, KEY_NOTE_A4_SHARP, 2}, // Y = La#
+    
+    // Octave supérieure (touches numériques) → CV2 (voix lead)
+    {0x1D, KEY_NOTE_C4 + 12, 2}, // 1 = Do (octave +1)
+    {0x1E, KEY_NOTE_D4 + 12, 2}, // 2 = Ré (octave +1)
+    {0x1F, KEY_NOTE_E4 + 12, 2}, // 3 = Mi (octave +1)
+    {0x20, KEY_NOTE_F4 + 12, 2}, // 4 = Fa (octave +1)
+    {0x21, KEY_NOTE_G4 + 12, 2}, // 5 = Sol (octave +1)
+    {0x23, KEY_NOTE_A4 + 12, 2}, // 6 = La (octave +1)
+    {0x22, KEY_NOTE_B4 + 12, 2}, // 7 = Si (octave +1)
+};
+
+/**
+ * @brief Convertit un code de touche ADB en note MIDI et canal CV
+ */
+uint8_t hid_keyboard_adb_to_midi_note(uint8_t adb_key, uint8_t* cv_channel) {
+    for (int i = 0; i < sizeof(adb_to_midi_map) / sizeof(adb_to_midi_map[0]); i++) {
+        if (adb_to_midi_map[i].adb_key == adb_key) {
+            if (cv_channel) *cv_channel = adb_to_midi_map[i].cv_channel;
+            return adb_to_midi_map[i].midi_note;
+        }
+    }
+    return 255; // Pas de correspondance
+}
+
+/**
+ * @brief Convertit une note MIDI en valeur CV DAC
+ */
+uint16_t hid_keyboard_midi_note_to_cv(uint8_t midi_note) {
+    if (midi_note > 127) return 0;
+    
+    // Conversion MIDI vers CV : 1V/octave standard
+    // Note MIDI 60 (Do central) = 2V (environ DAC 2480)
+    // Note MIDI 0 = 0V (DAC 0)
+    // Note MIDI 127 = ~10.5V (mais limité à 3.3V donc DAC 4095)
+    
+    // Formule : CV = (note_midi / 12) * (4095 / 10) 
+    // Cela donne environ 1V par octave dans la plage 0-3.3V
+    uint16_t cv_value = (uint16_t)((midi_note * 4095.0) / 120.0);
+    
+    if (cv_value > 4095) cv_value = 4095;
+    return cv_value;
+}
+
+/**
+ * @brief Traite les touches pour la sortie CV musicale avec modulation de pitch par souris
+ */
+void hid_keyboard_process_cv_output(hid_key_report* report) {
+    // Rechercher les notes actives pour CV1 et CV2
+    uint8_t current_note_cv1 = 255;
+    uint8_t current_note_cv2 = 255;
+    
+    for (int i = 0; i < KEY_REPORT_KEYS_COUNT; i++) {
+        if (report->keys[i] != 0) {
+            uint8_t cv_channel = 0;
+            uint8_t midi_note = hid_keyboard_adb_to_midi_note(report->keys[i], &cv_channel);
+            if (midi_note != 255) {
+                if (cv_channel == 1 && current_note_cv1 == 255) {
+                    current_note_cv1 = midi_note;
+                } else if (cv_channel == 2 && current_note_cv2 == 255) {
+                    current_note_cv2 = midi_note;
+                }
+            }
+        }
+    }
+    
+    // Accès aux variables partagées de la souris
+    extern uint16_t current_cv1_value; // Valeur CV1 avec modulation souris
+    extern uint16_t current_cv2_value; // Valeur CV2 avec modulation souris
+    extern DAC_HandleTypeDef hdac1;
+    
+    // Variables pour debug
+    bool cv1_updated = false;
+    bool cv2_updated = false;
+    
+    // Traitement CV1 (voix principale) avec portamento
+    if (current_note_cv1 != 255) {
+        uint16_t base_cv_value = hid_keyboard_midi_note_to_cv(current_note_cv1);
+        
+        // Utiliser le gestionnaire DAC centralisé pour le portamento
+        dac_cv_start_portamento(1, base_cv_value);
+        cv1_updated = true;
+        
+        if (current_note_cv1 != last_played_note_cv1) {
+            last_played_note_cv1 = current_note_cv1;
+            Serial.print("CV1 (voix principale) - Note MIDI: ");
+            Serial.print(current_note_cv1);
+            Serial.print(" CV cible: ");
+            Serial.print(base_cv_value);
+            Serial.print(" (");
+            Serial.print((float)(base_cv_value * 3.3 / 4095.0), 2);
+            Serial.println("V) [Portamento actif]");
+        }
+    } else if (last_played_note_cv1 != 255) {
+        last_played_note_cv1 = 255;
+        Serial.println("CV1 OFF - Voix principale arrêtée");
+    }
+    
+    // Traitement CV2 (voix harmonique/lead) avec portamento
+    if (current_note_cv2 != 255) {
+        uint16_t base_cv_value = hid_keyboard_midi_note_to_cv(current_note_cv2);
+        
+        // Utiliser le gestionnaire DAC centralisé pour le portamento
+        dac_cv_start_portamento(2, base_cv_value);
+        cv2_updated = true;
+        
+        if (current_note_cv2 != last_played_note_cv2) {
+            last_played_note_cv2 = current_note_cv2;
+            Serial.print("CV2 (voix harmonique) - Note MIDI: ");
+            Serial.print(current_note_cv2);
+            Serial.print(" CV cible: ");
+            Serial.print(base_cv_value);
+            Serial.print(" (");
+            Serial.print((float)(base_cv_value * 3.3 / 4095.0), 2);
+            Serial.println("V) [Portamento actif]");
+        }
+    } else if (last_played_note_cv2 != 255) {
+        last_played_note_cv2 = 255;
+        Serial.println("CV2 OFF - Voix harmonique arrêtée");
+    }
+    
+    // Gestion du GATE (actif si au moins une note est pressée)
+    bool should_gate_be_active = (current_note_cv1 != 255) || (current_note_cv2 != 255);
+    
+    if (should_gate_be_active && !gate_active) {
+        digitalWrite(PA0, HIGH); // GATE_PIN
+        gate_active = true;
+        Serial.println("GATE ON - Notes actives");
+    } else if (!should_gate_be_active && gate_active) {
+        digitalWrite(PA0, LOW); // GATE_PIN
+        gate_active = false;
+        Serial.println("GATE OFF - Aucune note");
+    }
+}
+
+#endif // KEYBOARD_CV_ENABLED
+#endif // ARDUINO_ARCH_STM32

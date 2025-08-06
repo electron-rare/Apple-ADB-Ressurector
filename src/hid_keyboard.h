@@ -100,4 +100,46 @@ bool hid_keyboard_remove_key_from_report(hid_key_report* report, uint8_t hid_key
  */
 bool hid_keyboard_update_modifier_in_report(hid_key_report* report, uint8_t modifier, bool pressed);
 
+#ifdef ARDUINO_ARCH_STM32
+// Configuration CV pour clavier musical (partage les sorties avec la souris)
+#define KEYBOARD_CV_ENABLED
+
+// Mapping clavier vers notes (standard MIDI)
+#define KEY_NOTE_C4     60      // Do central (261.63 Hz)
+#define KEY_NOTE_C4_SHARP 61    // Do# 
+#define KEY_NOTE_D4     62      // Ré
+#define KEY_NOTE_D4_SHARP 63    // Ré#
+#define KEY_NOTE_E4     64      // Mi
+#define KEY_NOTE_F4     65      // Fa
+#define KEY_NOTE_F4_SHARP 66    // Fa#
+#define KEY_NOTE_G4     67      // Sol
+#define KEY_NOTE_G4_SHARP 68    // Sol#
+#define KEY_NOTE_A4     69      // La (440 Hz)
+#define KEY_NOTE_A4_SHARP 70    // La#
+#define KEY_NOTE_B4     71      // Si
+
+// Fonctions CV pour clavier
+/**
+ * @brief Convertit un code de touche ADB en note MIDI avec canal CV
+ * @param adb_key Code de touche ADB
+ * @param cv_channel Pointeur vers le canal CV de sortie (1=CV1, 2=CV2)
+ * @return Note MIDI (0-127) ou 255 si pas de correspondance
+ */
+uint8_t hid_keyboard_adb_to_midi_note(uint8_t adb_key, uint8_t* cv_channel = nullptr);
+
+/**
+ * @brief Convertit une note MIDI en valeur CV DAC
+ * @param midi_note Note MIDI (0-127)
+ * @return Valeur DAC 12-bit (0-4095)
+ */
+uint16_t hid_keyboard_midi_note_to_cv(uint8_t midi_note);
+
+/**
+ * @brief Traite les touches pour la sortie CV musicale
+ * @param report Rapport HID du clavier
+ */
+void hid_keyboard_process_cv_output(hid_key_report* report);
+
+#endif
+
 #endif // HID_KEYBOARD_H

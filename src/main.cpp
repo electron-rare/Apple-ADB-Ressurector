@@ -17,6 +17,10 @@
 #include "hid_mouse.h"
 #include <ADB.h>
 
+#ifdef ARDUINO_ARCH_STM32
+#include "dac_cv_manager.h" // Gestionnaire centralisé DAC/CV/GATE
+#endif
+
 #define POLL_DELAY 5
 // Définition de la pin ADB selon la plateforme
 #ifdef ARDUINO_ARCH_ESP32
@@ -438,6 +442,11 @@ void loop() {
     handleMouse();
     delay(POLL_DELAY);
   }
+  
+  // Traitement continu des modulations CV (portamento, vibrato, FM)
+#ifdef ARDUINO_ARCH_STM32
+  dac_cv_process_modulations();
+#endif
 }
 
 #endif
