@@ -32,7 +32,7 @@
 
 // Paramètres de modulation
 #define PORTAMENTO_SPEED        0.05f     // Vitesse du portamento (0.01-0.1)
-#define VIBRATO_FREQUENCY       4.5f      // Fréquence vibrato en Hz
+#define VIBRATO_FREQUENCY       800.0f    // Fréquence vibrato en Hz (gamme audio)
 #define VIBRATO_DEPTH           50        // Profondeur vibrato (unités DAC)
 #define FM_SENSITIVITY          0.1f      // Sensibilité modulation souris
 
@@ -118,6 +118,34 @@ void cv_modulation_configure_vibrato(bool enabled, float frequency, uint16_t dep
  * @param speed Vitesse du portamento (0.01 - 0.1, défaut: 0.05)
  */
 void cv_modulation_configure_portamento_speed(float speed);
+
+/**
+ * @brief Recentre les valeurs CV à leur position neutre (1.65V)
+ */
+void cv_modulation_reset_cv_values(void);
+
+// Fonctions de debug pour la modulation FM
+/**
+ * @brief Active/désactive le debug détaillé de la modulation FM avec traitement optimisé
+ * @param enabled État du debug (true = activé, false = désactivé)
+ */
+void cv_modulation_set_fm_debug(bool enabled);
+
+/**
+ * @brief Affiche les statistiques de performance du debug optimisé
+ */
+void cv_modulation_debug_performance_stats(void);
+
+/**
+ * @brief Affiche un rapport complet sur l'état de la modulation FM
+ */
+void cv_modulation_debug_fm_report(void);
+
+/**
+ * @brief Teste la modulation FM avec des valeurs prédéfinies
+ * @param test_duration Durée du test en millisecondes
+ */
+void cv_modulation_test_fm(uint32_t test_duration);
 
 #endif // ARDUINO_ARCH_STM32
 

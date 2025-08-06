@@ -9,6 +9,12 @@
  * @date 2025
  * Dépôt actuel : https://github.com/electron-rare/Apple-ADB-Ressurector
  * @license GNU GPL v3
+ *
+ * Fonctionnalités CV/GATE pour STM32F3 :
+ * - Mouvement souris X/Y : Contrôle des valeurs CV1/CV2 (accumulation)
+ * - Bouton souris : Contrôle du signal GATE (ON/OFF)
+ * - Reset automatique des CV après 2 secondes d'inactivité souris
+ * - Modulation continue : portamento, vibrato, et modulation FM
  */
 
 #ifndef UNIT_TEST
@@ -19,9 +25,10 @@
 
 #ifdef ARDUINO_ARCH_STM32
 #include "dac_cv_manager.h" // Gestionnaire centralisé DAC/CV/GATE
+#include "cv_modulation.h"  // Fonctions de modulation CV avancée
 #endif
 
-#define POLL_DELAY 5
+#define POLL_DELAY 1
 // Définition de la pin ADB selon la plateforme
 #ifdef ARDUINO_ARCH_ESP32
 #define ADB_PIN 2
@@ -58,6 +65,12 @@ ADB adb(ADB_PIN);               /**< Instance du bus ADB. */
 ADBDevices adbDevices(adb);     /**< Gestionnaire des périphériques ADB. */
 DeviceState deviceState;        /**< État des périphériques. */
 bool caps_lock_pressed = false; /**< État de la touche Caps Lock. */
+
+#ifdef ARDUINO_ARCH_STM32
+// Variables pour le contrôle CV par la souris
+unsigned long last_mouse_activity = 0; /**< Timestamp de la dernière activité souris. */
+const unsigned long CV_RESET_TIMEOUT = 20000; /**< Timeout pour réinitialiser les CV (ms). */
+#endif
 
 #ifdef ARDUINO_ARCH_ESP32
 #include <BLEDevice.h>
@@ -275,7 +288,7 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);   // Configuration de la pin LED
   digitalWrite(LED_PIN, LOW); // État initial de la LED
 
-  Serial.begin(115200);
+  Serial.begin(9600);
   Serial.println("Initialisation du programme...");
 
 #ifdef ARDUINO_ARCH_ESP32
@@ -285,6 +298,14 @@ void setup() {
   hid_keyboard_init();
   hid_mouse_init();
   Serial.println("HID  initialisé.");
+
+#ifdef ARDUINO_ARCH_STM32
+  dac_cv_manager_init();
+  Serial.println("Système DAC/CV initialisé.");
+  
+  cv_modulation_init();
+  Serial.println("Système de modulation CV initialisé.");
+#endif
 
   adb.init(ADB_PIN, true);
   Serial.println("Bus ADB initialisé.");
@@ -305,6 +326,13 @@ void setup() {
   adbDevices.keyboardWriteLEDs(deviceState.led_num, deviceState.led_caps,
                                deviceState.led_scroll);
   Serial.println("LEDs initialisées.");
+
+#ifdef ARDUINO_ARCH_STM32
+  // Message d'accueil pour les commandes debug
+  Serial.println("\n=== DEBUG CV/FM DISPONIBLE ===");
+  Serial.println("Tapez 'help' dans le moniteur série pour les commandes debug");
+  Serial.println("==============================\n");
+#endif
 }
 
 /**
@@ -409,6 +437,33 @@ void handleMouse() {
   Serial.print(", Y: ");
   Serial.println(mouse_y);
 
+  // Contrôle CV avec la souris (STM32 uniquement)
+#ifdef ARDUINO_ARCH_STM32
+  // Enregistrer l'activité souris
+  if (mouse_x != 0 || mouse_y != 0) {
+    last_mouse_activity = millis();
+    
+    // Mise à jour des valeurs CV cumulatives
+    dac_cv_update_cumulative(mouse_x, mouse_y);
+    
+    // Mise à jour de la modulation FM avec debug intégré
+    cv_modulation_update_fm(mouse_x, mouse_y);
+    
+    Serial.print("Valeurs CV mises à jour - CV1: ");
+    Serial.print(dac_cv_get_cv1_value());
+    Serial.print(", CV2: ");
+    Serial.println(dac_cv_get_cv2_value());
+  }
+  
+  // Contrôle du signal GATE avec le bouton de la souris
+  bool button_pressed = (mouse_data.data.button == 0); // ADB mouse: 0 = pressed, 1 = released
+  dac_cv_set_gate(button_pressed);
+  
+  if (button_pressed) {
+    Serial.println("GATE: ON");
+  }
+#endif
+
   // Envoyer le rapport HID pour la souris
   hid_mouse_send_report(mouse_data.data.button ? 0 : 1, mouse_x, mouse_y);
 
@@ -427,10 +482,407 @@ void handleMouse() {
 #endif
 }
 
+#ifdef ARDUINO_ARCH_STM32
+/**
+ * @brief Affiche l'état actuel du système CV (pour débogage)
+ */
+void debugCVState() {
+  uint16_t cv1, cv2;
+  bool gate_state;
+  dac_cv_get_state(&cv1, &cv2, &gate_state);
+  
+  Serial.print("État CV - CV1: ");
+  Serial.print(cv1);
+  Serial.print(" (");
+  Serial.print((float)cv1 * 3.3f / 4095.0f, 2);
+  Serial.print("V), CV2: ");
+  Serial.print(cv2);
+  Serial.print(" (");
+  Serial.print((float)cv2 * 3.3f / 4095.0f, 2);
+  Serial.print("V), GATE: ");
+  Serial.println(gate_state ? "HIGH" : "LOW");
+}
+
+/**
+ * @brief Active le debug détaillé de la modulation FM (pour diagnostique)
+ */
+void enableFMDebug() {
+  cv_modulation_set_fm_debug(true);
+  Serial.println("Debug FM activé. Utilisez la souris pour voir les détails.");
+}
+
+/**
+ * @brief Désactive le debug détaillé de la modulation FM  
+ */
+void disableFMDebug() {
+  cv_modulation_set_fm_debug(false);
+  Serial.println("Debug FM désactivé.");
+}
+
+/**
+ * @brief Affiche les statistiques de performance du debug FM
+ */
+void showFMPerformanceStats() {
+  cv_modulation_debug_performance_stats();
+}
+
+/**
+ * @brief Affiche un rapport complet sur la modulation FM
+ */
+void showFMReport() {
+  cv_modulation_debug_fm_report();
+}
+
+/**
+ * @brief Lance un test automatique de la modulation FM
+ */
+void testFMModulation(uint32_t duration_ms = 5000) {
+  Serial.print("Lancement du test FM pour ");
+  Serial.print(duration_ms);
+  Serial.println("ms...");
+  cv_modulation_test_fm(duration_ms);
+}
+
+/**
+ * @brief Test automatique de toutes les fonctionnalités CV
+ */
+void runFullCVTest() {
+  Serial.println("\n=== TEST COMPLET DU SYSTÈME CV ===");
+  
+  // Test 1: Écriture directe des CV
+  Serial.println("Test 1: Écriture directe des CV...");
+  dac_cv_write_direct(1, 1024);  // CV1 à ~0.8V
+  dac_cv_write_direct(2, 2048);  // CV2 à ~1.65V
+  delay(1000);
+  debugCVState();
+  
+  // Test 2: Test du GATE
+  Serial.println("Test 2: Signal GATE...");
+  dac_cv_set_gate(true);
+  delay(500);
+  Serial.println("GATE activé");
+  dac_cv_set_gate(false);
+  delay(500);
+  Serial.println("GATE désactivé");
+  
+  // Test 3: Portamento
+  Serial.println("Test 3: Portamento CV1...");
+  cv_modulation_start_portamento(1, 3072);  // Transition vers ~2.5V
+  delay(2000);
+  
+  // Test 4: Vibrato
+  Serial.println("Test 4: Vibrato sur CV2...");
+  cv_modulation_configure_vibrato(true, 3.0, 150);
+  delay(3000);
+  cv_modulation_set_vibrato(false);
+  
+  // Test 5: Réinitialisation
+  Serial.println("Test 5: Réinitialisation...");
+  dac_cv_reset_values();
+  delay(500);
+  debugCVState();
+  
+  Serial.println("Test complet terminé !\n");
+}
+
+/**
+ * @brief Calibrage et test des CV avec paliers
+ */
+void calibrateCVOutputs() {
+  Serial.println("\n=== CALIBRAGE DES SORTIES CV ===");
+  
+  uint16_t test_values[] = {0, 512, 1024, 1536, 2048, 2560, 3072, 3584, 4095};
+  int num_values = sizeof(test_values) / sizeof(test_values[0]);
+  
+  Serial.println("Calibrage CV1 (paliers de tension):");
+  for (int i = 0; i < num_values; i++) {
+    dac_cv_write_direct(1, test_values[i]);
+    Serial.print("CV1 = ");
+    Serial.print(test_values[i]);
+    Serial.print(" -> ");
+    Serial.print((test_values[i] * 3.3 / 4096.0), 3);
+    Serial.println("V");
+    delay(800);
+  }
+  
+  delay(1000);
+  
+  Serial.println("Calibrage CV2 (paliers de tension):");
+  for (int i = 0; i < num_values; i++) {
+    dac_cv_write_direct(2, test_values[i]);
+    Serial.print("CV2 = ");
+    Serial.print(test_values[i]);
+    Serial.print(" -> ");
+    Serial.print((test_values[i] * 3.3 / 4096.0), 3);
+    Serial.println("V");
+    delay(800);
+  }
+  
+  // Retour à des valeurs neutres
+  dac_cv_write_direct(1, 2048);  // 1.65V
+  dac_cv_write_direct(2, 2048);  // 1.65V
+  
+  Serial.println("Calibrage terminé - CV1 et CV2 à 1.65V\n");
+}
+
+/**
+ * @brief Active le vibrato sur les CV
+ */
+void enableVibrato() {
+  cv_modulation_set_vibrato(true);
+  Serial.println("Vibrato activé avec paramètres par défaut");
+}
+
+/**
+ * @brief Désactive le vibrato
+ */
+void disableVibrato() {
+  cv_modulation_set_vibrato(false);
+  Serial.println("Vibrato désactivé");
+}
+
+/**
+ * @brief Configure les paramètres du vibrato
+ */
+void configureVibrato(float frequency, uint16_t depth) {
+  cv_modulation_configure_vibrato(true, frequency, depth);
+  Serial.print("Vibrato configuré - Fréquence: ");
+  Serial.print(frequency);
+  Serial.print("Hz, Profondeur: ");
+  Serial.println(depth);
+}
+
+/**
+ * @brief Configure la vitesse du portamento
+ */
+void configurePortamentoSpeed(float speed) {
+  cv_modulation_configure_portamento_speed(speed);
+  Serial.print("Vitesse portamento configurée: ");
+  Serial.println(speed);
+}
+
+/**
+ * @brief Lance un test de portamento
+ */
+void testPortamento() {
+  Serial.println("Test portamento CV1: 1024 -> 3072");
+  cv_modulation_start_portamento(1, 3072);
+  delay(2000);
+  Serial.println("Test portamento CV2: 2048 -> 512");
+  cv_modulation_start_portamento(2, 512);
+  delay(2000);
+  Serial.println("Test portamento terminé");
+}
+
+/**
+ * @brief Réinitialise tous les paramètres CV
+ */
+void resetAllCV() {
+  dac_cv_reset_values();
+  cv_modulation_set_vibrato(false);
+  cv_modulation_reset_cv_values(); // Remet les CV modifiées par souris au centre
+  Serial.println("Tous les paramètres CV réinitialisés (y compris modifications souris)");
+}
+
+/**
+ * @brief Affiche l'état détaillé de tous les systèmes
+ */
+void showFullSystemState() {
+  uint16_t cv1, cv2;
+  bool gate_state;
+  
+  Serial.println("\n=== ÉTAT COMPLET DU SYSTÈME ===");
+  
+  // État des CV et GATE
+  dac_cv_get_state(&cv1, &cv2, &gate_state);
+  Serial.print("CV1: ");
+  Serial.print(cv1);
+  Serial.print(" | CV2: ");
+  Serial.print(cv2);
+  Serial.print(" | GATE: ");
+  Serial.println(gate_state ? "ON" : "OFF");
+  
+  // Statistiques de performance
+  cv_modulation_debug_performance_stats();
+  
+  // Rapport FM complet
+  cv_modulation_debug_fm_report();
+  
+  Serial.println("==============================\n");
+}
+
+/**
+ * @brief Analyse une commande avec paramètres
+ */
+bool parseCommandWithParams(String command, String& base_cmd, float& param1, uint16_t& param2) {
+  int space_index = command.indexOf(' ');
+  if (space_index == -1) {
+    base_cmd = command;
+    return false;
+  }
+  
+  base_cmd = command.substring(0, space_index);
+  String params = command.substring(space_index + 1);
+  
+  int comma_index = params.indexOf(',');
+  if (comma_index != -1) {
+    param1 = params.substring(0, comma_index).toFloat();
+    param2 = params.substring(comma_index + 1).toInt();
+    return true;
+  } else {
+    param1 = params.toFloat();
+    param2 = 0;
+    return true;
+  }
+}
+
+/**
+ * @brief Gère les commandes série pour le debug CV/FM
+ */
+void handleSerialCommands() {
+  if (Serial.available()) {
+    String command = Serial.readStringUntil('\n');
+    command.trim();
+    command.toLowerCase();
+    
+    // Analyse des paramètres pour les commandes avancées
+    String base_cmd;
+    float param1 = 0;
+    uint16_t param2 = 0;
+    bool has_params = parseCommandWithParams(command, base_cmd, param1, param2);
+    
+    // === COMMANDES FM ===
+    if (command == "fm debug on") {
+      enableFMDebug();
+    }
+    else if (command == "fm debug off") {
+      disableFMDebug();
+    }
+    else if (command == "fm report") {
+      showFMReport();
+    }
+    else if (command == "fm stats") {
+      showFMPerformanceStats();
+    }
+    else if (command == "fm test") {
+      testFMModulation(3000);
+    }
+    else if (command == "fm test long") {
+      testFMModulation(10000);
+    }
+    else if (base_cmd == "fm test" && has_params) {
+      testFMModulation((uint32_t)(param1 * 1000)); // Paramètre en secondes
+    }
+    
+    // === COMMANDES VIBRATO ===
+    else if (command == "vibrato on") {
+      enableVibrato();
+    }
+    else if (command == "vibrato off") {
+      disableVibrato();
+    }
+    else if (base_cmd == "vibrato config" && has_params) {
+      if (param2 > 0) {
+        configureVibrato(param1, param2);
+      } else {
+        cv_modulation_set_vibrato_params(param1, 100); // Profondeur par défaut
+        Serial.print("Vibrato fréquence mise à jour: ");
+        Serial.print(param1);
+        Serial.println("Hz");
+      }
+    }
+    
+    // === COMMANDES PORTAMENTO ===
+    else if (base_cmd == "portamento speed" && has_params) {
+      configurePortamentoSpeed(param1);
+    }
+    else if (command == "portamento test") {
+      testPortamento();
+    }
+    
+    // === COMMANDES CV ===
+    else if (command == "cv state") {
+      debugCVState();
+    }
+    else if (command == "cv reset") {
+      resetAllCV();
+    }
+    else if (base_cmd == "cv direct" && has_params) {
+      // Format: "cv direct 1,2048" pour canal 1, valeur 2048
+      dac_cv_write_direct((uint32_t)param1, (uint16_t)param2);
+      Serial.print("CV");
+      Serial.print((int)param1);
+      Serial.print(" mise à ");
+      Serial.println(param2);
+    }
+    
+    // === COMMANDES SYSTÈME ===
+    else if (command == "system state") {
+      showFullSystemState();
+    }
+    else if (command == "system reset") {
+      resetAllCV();
+      cv_modulation_set_fm_debug(false);
+      Serial.println("Système CV complet réinitialisé");
+    }
+    else if (command == "test full") {
+      runFullCVTest();
+    }
+    else if (command == "calibrate") {
+      calibrateCVOutputs();
+    }
+    
+    // === AIDE ===
+    else if (command == "help" || command == "?") {
+      Serial.println("\n=== COMMANDES DEBUG COMPLÈTES ===");
+      Serial.println("--- MODULATION FM ---");
+      Serial.println("fm debug on/off   - Active/désactive le debug FM optimisé");
+      Serial.println("fm report         - Rapport FM complet");
+      Serial.println("fm stats          - Statistiques performance");
+      Serial.println("fm test [sec]     - Test FM (durée optionnelle en sec)");
+      Serial.println("fm test long      - Test FM long (10s)");
+      Serial.println("");
+      Serial.println("--- VIBRATO ---");
+      Serial.println("vibrato on/off    - Active/désactive le vibrato");
+      Serial.println("vibrato config f,d - Configure fréquence(Hz) et profondeur");
+      Serial.println("                    Ex: vibrato config 5.0,200");
+      Serial.println("");
+      Serial.println("--- PORTAMENTO ---");
+      Serial.println("portamento speed s - Configure vitesse (0.1-10.0)");
+      Serial.println("portamento test    - Test automatique portamento");
+      Serial.println("");
+      Serial.println("--- CONTRÔLE CV ---");
+      Serial.println("cv state          - État actuel des CV et GATE");
+      Serial.println("cv reset          - Réinitialise toutes les CV");
+      Serial.println("cv direct c,v     - Écrit valeur directe sur canal");
+      Serial.println("                    Ex: cv direct 1,2048");
+      Serial.println("");
+      Serial.println("--- SYSTÈME ---");
+      Serial.println("system state      - État complet du système");
+      Serial.println("system reset      - Réinitialisation complète");
+      Serial.println("test full         - Test complet de toutes les fonctionnalités");
+      Serial.println("calibrate         - Calibrage des sorties CV (paliers)");
+      Serial.println("help ou ?         - Affiche cette aide");
+      Serial.println("=================================\n");
+    }
+    else if (command.length() > 0) {
+      Serial.print("Commande inconnue: '");
+      Serial.print(command);
+      Serial.println("'. Tapez 'help' pour l'aide complète.");
+    }
+  }
+}
+#endif
+
 /**
  * @brief Boucle principale du programme.
  */
 void loop() {
+  // Gestion des commandes série pour le debug (STM32 uniquement)
+#ifdef ARDUINO_ARCH_STM32
+  handleSerialCommands();
+#endif
+
   if (deviceState.keyboard_present) {
     //  Serial.println("Gestion du clavier...");
     handleKeyboard();
@@ -446,6 +898,13 @@ void loop() {
   // Traitement continu des modulations CV (portamento, vibrato, FM)
 #ifdef ARDUINO_ARCH_STM32
   dac_cv_process_modulations();
+  
+  // Vérifier le timeout et réinitialiser les CV si nécessaire
+  if (last_mouse_activity > 0 && (millis() - last_mouse_activity) > CV_RESET_TIMEOUT) {
+    dac_cv_reset_values();
+    last_mouse_activity = 0; // Éviter de répéter la réinitialisation
+    Serial.println("CV réinitialisées (timeout inactivité souris).");
+  }
 #endif
 }
 
