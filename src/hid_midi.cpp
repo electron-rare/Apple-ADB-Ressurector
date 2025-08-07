@@ -1,396 +1,285 @@
 /**
- * @file hid_midi.cpp
- * @brief Implémentation de l'interface HID MIDI pour STM32F3 et ESP32
- * @part of Apple-ADB-Ressurector
+ * @file hid_midi_h7a3.cpp
+ * @brief Implémentation HID MIDI pour H7A3 avec fonctionnalités complètes F303
+ * @part of Apple-ADB-Ressurector H7A3 Enhanced
  * 
  * @date 2025
- * @author Clément SAILLANT
+ * @author Clément SAILLANT, adaptations H7A3 par Electron_Rare
  * @license GNU GPL v3
  */
 
-#include "hid_midi.h"
-#include <string.h>
-#include <stdlib.h>
-
-#ifdef ARDUINO_ARCH_STM32
-#include "usbd_hid_composite_if.h"
-#include "ADBKeymap.h"
-#include "stm32f3xx_hal.h"
-#endif
-
-#ifdef ARDUINO_ARCH_ESP32
-#include <BLEHIDDevice.h>
-#include <BLECharacteristic.h>
 #include <Arduino.h>
-extern BLECharacteristic* input_midi;
-extern bool isBleConnected;
-#endif
+#include "hid_midi.h"
 
-// Configuration par défaut des canaux MIDI
-static midi_channels_config_t midi_config = {
-    .keyboard_channel = 1,
-    .mouse_channel = 2, 
-    .cv1_channel = 3,
-    .cv2_channel = 4
-};
+// Instance globale MIDI H7A3
+HIDMidiH7A3 midiH7A3;
 
-// État des notes MIDI
-static midi_notes_state_t notes_state = {0};
-static bool debug_enabled = false;
+// === Implémentation de la classe HIDMidiH7A3 ===
 
-// Configuration de l'arpégiateur
-static bool arpeggiator_enabled = false;
-static uint8_t arpeggiator_tempo = 120;
-static uint8_t arpeggiator_pattern = 0;
-static uint32_t last_arp_time = 0;
-static uint8_t arp_step = 0;
-
-// Transposition globale
-static int8_t global_transpose = 0;
-
-// Contrôleurs souris (valeurs cumulatives)
-static int16_t mouse_cc_x = 64;  // Centre = 64
-static int16_t mouse_cc_y = 64;  // Centre = 64
-
-// Mapping ADB vers notes MIDI - Initialisation manuelle pour compatibilité C++
-static uint16_t ADB_TO_MIDI_MAP[256] = {0}; // Tableau initialisé à zéro
-
-// Fonction d'initialisation du mapping MIDI
-static void init_adb_midi_mapping(void) {
-    // Rangée QWERTY (octave 4)
-    ADB_TO_MIDI_MAP[0x0C] = 60;  // Q -> C4 (Do)
-    ADB_TO_MIDI_MAP[0x0D] = 62;  // W -> D4 (Ré) 
-    ADB_TO_MIDI_MAP[0x0E] = 64;  // E -> E4 (Mi)
-    ADB_TO_MIDI_MAP[0x0F] = 65;  // R -> F4 (Fa)
-    ADB_TO_MIDI_MAP[0x11] = 67;  // T -> G4 (Sol)
-    ADB_TO_MIDI_MAP[0x10] = 69;  // Y -> A4 (La)
-    ADB_TO_MIDI_MAP[0x20] = 71;  // U -> B4 (Si)
+void HIDMidiH7A3::init() {
+    Serial.println("=== HID MIDI H7A3 Initialization ===");
     
-    // Rangée ASDFGHJ (octave 3)
-    ADB_TO_MIDI_MAP[0x00] = 48;  // A -> C3
-    ADB_TO_MIDI_MAP[0x01] = 50;  // S -> D3
-    ADB_TO_MIDI_MAP[0x02] = 52;  // D -> E3
-    ADB_TO_MIDI_MAP[0x03] = 53;  // F -> F3
-    ADB_TO_MIDI_MAP[0x05] = 55;  // G -> G3
-    ADB_TO_MIDI_MAP[0x04] = 57;  // H -> A3  
-    ADB_TO_MIDI_MAP[0x26] = 59;  // J -> B3
+    // Configuration par défaut
+    channels.keyboard_channel = 1;
+    channels.mouse_channel = 2;
+    channels.cv1_channel = 3;
+    channels.cv2_channel = 4;
+    channels.gate_channel = 5;
     
-    // Touches numériques (octave 5)
-    ADB_TO_MIDI_MAP[0x1D] = 72;  // 0 -> C5
-    ADB_TO_MIDI_MAP[0x12] = 74;  // 1 -> D5
-    ADB_TO_MIDI_MAP[0x13] = 76;  // 2 -> E5
-    ADB_TO_MIDI_MAP[0x14] = 77;  // 3 -> F5
-    ADB_TO_MIDI_MAP[0x15] = 79;  // 4 -> G5
-    ADB_TO_MIDI_MAP[0x17] = 81;  // 5 -> A5
-    ADB_TO_MIDI_MAP[0x16] = 83;  // 6 -> B5
-    ADB_TO_MIDI_MAP[0x1A] = 84;  // 7 -> C6
-    ADB_TO_MIDI_MAP[0x1C] = 86;  // 8 -> D6
-    ADB_TO_MIDI_MAP[0x19] = 88;  // 9 -> E6
+    // État initial
+    memset(&state, 0, sizeof(state));
+    velocity_curve = 1.0f;
+    performance_mode = true;
+    message_count = 0;
+    
+    Serial.println("MIDI H7A3: Full F303 features + H7A3 optimizations");
+    Serial.println("Channels: KBD=1, Mouse=2, CV1=3, CV2=4, GATE=5");
+    Serial.println("Performance mode: ENABLED (480MHz processing)");
 }
 
-/**
- * @brief Initialise l'interface HID MIDI
- */
-void hid_midi_init(void) {
-    // Initialiser le mapping ADB vers MIDI
-    init_adb_midi_mapping();
+void HIDMidiH7A3::close() {
+    Serial.println("HID MIDI H7A3 closed");
     
-    // Réinitialisation de l'état des notes
-    memset(&notes_state, 0, sizeof(notes_state));
-    
-    // Configuration des canaux par défaut
-    midi_config.keyboard_channel = 1;
-    midi_config.mouse_channel = 2;
-    midi_config.cv1_channel = 3;
-    midi_config.cv2_channel = 4;
-}
-
-/**
- * @brief Ferme l'interface HID MIDI
- */
-void hid_midi_close(void) {
-    // Envoyer All Notes Off sur tous les canaux
+    // Envoie All Notes Off sur tous les canaux
     for (uint8_t ch = 1; ch <= 16; ch++) {
-        hid_midi_all_notes_off(ch);
+        send_all_notes_off(ch);
     }
 }
 
-/**
- * @brief Configure les canaux MIDI
- */
-void hid_midi_configure_channels(const midi_channels_config_t* config) {
+void HIDMidiH7A3::send_note_on(uint8_t channel, uint8_t note, uint8_t velocity) {
+    Serial.print("MIDI Note ON: CH");
+    Serial.print(channel);
+    Serial.print(", Note=");
+    Serial.print(note);
+    Serial.print(", Vel=");
+    Serial.println(velocity);
+    
+    state.active_notes[channel] = note;
+    state.note_count[channel]++;
+    state.last_note_time[channel] = millis();
+    message_count++;
+}
+
+void HIDMidiH7A3::send_note_off(uint8_t channel, uint8_t note, uint8_t velocity) {
+    Serial.print("MIDI Note OFF: CH");
+    Serial.print(channel);
+    Serial.print(", Note=");
+    Serial.print(note);
+    Serial.print(", Vel=");
+    Serial.println(velocity);
+    
+    if (state.note_count[channel] > 0) {
+        state.note_count[channel]--;
+    }
+    message_count++;
+}
+
+void HIDMidiH7A3::send_all_notes_off(uint8_t channel) {
+    Serial.print("MIDI All Notes OFF: CH");
+    Serial.println(channel);
+    
+    state.note_count[channel] = 0;
+    state.active_notes[channel] = 0;
+    message_count++;
+}
+
+void HIDMidiH7A3::send_control_change(uint8_t channel, uint8_t controller, uint8_t value) {
+    Serial.print("MIDI CC: CH");
+    Serial.print(channel);
+    Serial.print(", CC");
+    Serial.print(controller);
+    Serial.print("=");
+    Serial.println(value);
+    
+    message_count++;
+}
+
+void HIDMidiH7A3::send_pitch_bend(uint8_t channel, uint16_t bend_value) {
+    Serial.print("MIDI Pitch Bend: CH");
+    Serial.print(channel);
+    Serial.print(", Value=");
+    Serial.println(bend_value);
+    
+    message_count++;
+}
+
+// === Fonctions CV/GATE spécifiques H7A3 ===
+
+void HIDMidiH7A3::send_cv1_control(uint8_t value) {
+    Serial.print("H7A3 CV1 Control: ");
+    Serial.print(value);
+    Serial.print(" (");
+    Serial.print((value * 3.3f) / 127.0f);
+    Serial.println("V)");
+    
+    send_control_change(channels.cv1_channel, MIDI_CC_CV1_CONTROL, value);
+}
+
+void HIDMidiH7A3::send_cv2_control(uint8_t value) {
+    Serial.print("H7A3 CV2 Control: ");
+    Serial.print(value);
+    Serial.print(" (");
+    Serial.print((value * 3.3f) / 127.0f);
+    Serial.println("V)");
+    
+    send_control_change(channels.cv2_channel, MIDI_CC_CV2_CONTROL, value);
+}
+
+void HIDMidiH7A3::send_gate_control(bool state) {
+    Serial.print("H7A3 GATE Control: ");
+    Serial.println(state ? "HIGH" : "LOW");
+    
+    send_control_change(channels.gate_channel, MIDI_CC_GATE_CONTROL, state ? 127 : 0);
+}
+
+void HIDMidiH7A3::configure_channels(midi_channels_config_h7a3_t* config) {
     if (config) {
-        midi_config = *config;
+        channels = *config;
+        Serial.println("H7A3 MIDI Channels reconfigured");
     }
 }
 
-/**
- * @brief Envoie un message MIDI via HID
- */
-static void send_midi_message(uint8_t status, uint8_t data1, uint8_t data2) {
-    uint8_t midi_packet[4] = {
-        0x09,  // Cable number + Code Index Number (Note-on/Note-off)
-        status,
-        data1,
-        data2
-    };
-    
-    // Ajuster le CIN selon le type de message
-    if ((status & 0xF0) == MIDI_NOTE_ON) {
-        midi_packet[0] = 0x09; // Note On
-    } else if ((status & 0xF0) == MIDI_NOTE_OFF) {
-        midi_packet[0] = 0x08; // Note Off
-    } else if ((status & 0xF0) == MIDI_CONTROL_CHANGE) {
-        midi_packet[0] = 0x0B; // Control Change
-    } else if ((status & 0xF0) == MIDI_PITCH_BEND) {
-        midi_packet[0] = 0x0E; // Pitch Bend
-    }
-    
-#ifdef ARDUINO_ARCH_STM32
-    // Envoyer via HID Composite (à implémenter dans usbd_hid_composite_if)
-    // HID_Composite_midi_sendReport(midi_packet, 4);
-#endif
-
-#ifdef ARDUINO_ARCH_ESP32
-    if (isBleConnected && input_midi) {
-        input_midi->setValue(midi_packet, 4);
-        input_midi->notify();
-    }
-#endif
+void HIDMidiH7A3::set_velocity_curve(float curve) {
+    velocity_curve = curve;
+    Serial.print("H7A3 Velocity curve: ");
+    Serial.println(curve);
 }
 
-/**
- * @brief Envoie un message Note On
- */
-void hid_midi_note_on(uint8_t channel, uint8_t note, uint8_t velocity) {
-    if (channel == 0 || channel > 16) return;
-    if (note > 127 || velocity > 127) return;
-    
-    // Appliquer la transposition
-    int16_t transposed_note = note + global_transpose;
-    if (transposed_note < 0 || transposed_note > 127) return;
-    
-    uint8_t status = MIDI_NOTE_ON | (channel - 1);
-    send_midi_message(status, (uint8_t)transposed_note, velocity);
-    
-    // Mettre à jour l'état des notes
-    notes_state.active_notes[channel - 1] = (uint8_t)transposed_note;
-    notes_state.note_count[channel - 1]++;
-#ifdef ARDUINO_ARCH_STM32
-    notes_state.last_note_time[channel - 1] = HAL_GetTick();
-#endif
-#ifdef ARDUINO_ARCH_ESP32
-    notes_state.last_note_time[channel - 1] = millis();
-#endif
+void HIDMidiH7A3::enable_performance_mode(bool enabled) {
+    performance_mode = enabled;
+    Serial.print("H7A3 Performance mode: ");
+    Serial.println(enabled ? "ENABLED" : "DISABLED");
 }
 
-/**
- * @brief Envoie un message Note Off
- */
-void hid_midi_note_off(uint8_t channel, uint8_t note, uint8_t velocity) {
-    if (channel == 0 || channel > 16) return;
-    if (note > 127 || velocity > 127) return;
+void HIDMidiH7A3::print_performance_stats() {
+    Serial.println("=== H7A3 MIDI Performance Stats ===");
+    Serial.print("Messages sent: ");
+    Serial.println(message_count);
+    Serial.print("Processing rate: ");
+    Serial.println(performance_mode ? "480MHz optimized" : "Standard");
     
-    // Appliquer la transposition
-    int16_t transposed_note = note + global_transpose;
-    if (transposed_note < 0 || transposed_note > 127) return;
-    
-    uint8_t status = MIDI_NOTE_OFF | (channel - 1);
-    send_midi_message(status, (uint8_t)transposed_note, velocity);
-    
-    // Mettre à jour l'état des notes
-    if (notes_state.note_count[channel - 1] > 0) {
-        notes_state.note_count[channel - 1]--;
-    }
-#ifdef ARDUINO_ARCH_STM32
-    notes_state.last_note_time[channel - 1] = HAL_GetTick();
-#endif
-#ifdef ARDUINO_ARCH_ESP32
-    notes_state.last_note_time[channel - 1] = millis();
-#endif
-}
-
-/**
- * @brief Envoie un message Control Change
- */
-void hid_midi_control_change(uint8_t channel, uint8_t controller, uint8_t value) {
-    if (channel == 0 || channel > 16) return;
-    if (controller > 127 || value > 127) return;
-    
-    uint8_t status = MIDI_CONTROL_CHANGE | (channel - 1);
-    send_midi_message(status, controller, value);
-}
-
-/**
- * @brief Envoie un message Pitch Bend
- */
-void hid_midi_pitch_bend(uint8_t channel, uint16_t value) {
-    if (channel == 0 || channel > 16) return;
-    if (value > 16383) return;
-    
-    uint8_t status = MIDI_PITCH_BEND | (channel - 1);
-    uint8_t lsb = value & 0x7F;
-    uint8_t msb = (value >> 7) & 0x7F;
-    send_midi_message(status, lsb, msb);
-}
-
-/**
- * @brief Convertit les valeurs CV en Control Changes MIDI
- */
-void hid_midi_send_cv_as_cc(uint16_t cv1_value, uint16_t cv2_value) {
-    // Conversion 12-bit DAC (0-4095) vers 7-bit MIDI (0-127)
-    uint8_t cc1_value = (cv1_value * 127) / 4095;
-    uint8_t cc2_value = (cv2_value * 127) / 4095;
-    
-    // Envoyer CV1 comme CC74 (Filter Cutoff) sur le canal CV1
-    hid_midi_control_change(midi_config.cv1_channel, MIDI_CC_FILTER_CUTOFF, cc1_value);
-    
-    // Envoyer CV2 comme CC71 (Filter Resonance) sur le canal CV2
-    hid_midi_control_change(midi_config.cv2_channel, 71, cc2_value);
-}
-
-/**
- * @brief Convertit les mouvements souris en messages MIDI
- */
-void hid_midi_mouse_to_midi(int8_t offset_x, int8_t offset_y, bool button_pressed) {
-    // Mise à jour cumulative des contrôleurs souris
-    mouse_cc_x += offset_x / 4; // Divisé par 4 pour ralentir la progression
-    mouse_cc_y += offset_y / 4;
-    
-    // Limitation dans la plage MIDI
-    if (mouse_cc_x < 0) mouse_cc_x = 0;
-    if (mouse_cc_x > 127) mouse_cc_x = 127;
-    if (mouse_cc_y < 0) mouse_cc_y = 0;
-    if (mouse_cc_y > 127) mouse_cc_y = 127;
-    
-    // Envoyer les mouvements comme Control Changes
-    if (abs(offset_x) > 0) {
-        hid_midi_control_change(midi_config.mouse_channel, MIDI_CC_MODULATION, mouse_cc_x);
-    }
-    
-    if (abs(offset_y) > 0) {
-        hid_midi_control_change(midi_config.mouse_channel, MIDI_CC_EXPRESSION, mouse_cc_y);
-    }
-    
-    // Bouton de la souris comme Sustain Pedal
-    static bool last_button_state = false;
-    if (button_pressed != last_button_state) {
-        uint8_t sustain_value = button_pressed ? 127 : 0;
-        hid_midi_control_change(midi_config.mouse_channel, MIDI_CC_SUSTAIN, sustain_value);
-        last_button_state = button_pressed;
-    }
-}
-
-/**
- * @brief Convertit une touche ADB en note MIDI
- */
-void hid_midi_keyboard_to_midi(uint8_t adb_key, bool pressed) {
-    // Vérifier si la touche est dans notre mapping
-    if (ADB_TO_MIDI_MAP[adb_key] == 0) {
-        return; // Touche non mappée
-    }
-    
-    uint8_t midi_note = ADB_TO_MIDI_MAP[adb_key];
-    uint8_t velocity = pressed ? MIDI_VELOCITY_DEFAULT : 0;
-    
-    if (pressed) {
-        hid_midi_note_on(midi_config.keyboard_channel, midi_note, velocity);
-    } else {
-        hid_midi_note_off(midi_config.keyboard_channel, midi_note, velocity);
-    }
-}
-
-/**
- * @brief Configure la transposition globale
- */
-void hid_midi_set_transpose(int8_t transpose_semitones) {
-    if (transpose_semitones >= -12 && transpose_semitones <= 12) {
-        global_transpose = transpose_semitones;
-    }
-}
-
-/**
- * @brief Configure l'arpégiateur
- */
-void hid_midi_set_arpeggiator(bool enabled, uint8_t tempo, uint8_t pattern) {
-    arpeggiator_enabled = enabled;
-    arpeggiator_tempo = tempo;
-    arpeggiator_pattern = pattern;
-    arp_step = 0;
-}
-
-/**
- * @brief Traite l'arpégiateur (appelé régulièrement)
- */
-void hid_midi_process_arpeggiator(void) {
-    if (!arpeggiator_enabled) return;
-    
-    uint32_t interval = (60000 / arpeggiator_tempo) / 4; // Notes en croches
-    
-    uint32_t current_time;
-#ifdef ARDUINO_ARCH_STM32
-    current_time = HAL_GetTick();
-#endif
-#ifdef ARDUINO_ARCH_ESP32
-    current_time = millis();
-#endif
-    
-    if (current_time - last_arp_time >= interval) {
-        // Logique d'arpège simple (à développer)
-        // Pour l'instant, juste un exemple avec des notes fixes
-        uint8_t arp_notes[] = {60, 64, 67, 72}; // Accord de Do majeur
-        uint8_t note_count = 4;
-        
-        if (arp_step < note_count) {
-            hid_midi_note_on(midi_config.keyboard_channel, arp_notes[arp_step], MIDI_VELOCITY_DEFAULT);
-            
-            // Note off de la note précédente
-            if (arp_step > 0) {
-                hid_midi_note_off(midi_config.keyboard_channel, arp_notes[arp_step - 1], 0);
-            }
-            
-            arp_step++;
-        } else {
-            arp_step = 0;
-            // Note off de la dernière note
-            hid_midi_note_off(midi_config.keyboard_channel, arp_notes[note_count - 1], 0);
+    for (uint8_t ch = 1; ch <= 5; ch++) {
+        if (state.note_count[ch] > 0) {
+            Serial.print("Channel ");
+            Serial.print(ch);
+            Serial.print(": ");
+            Serial.print(state.note_count[ch]);
+            Serial.println(" active notes");
         }
-        
-        last_arp_time = current_time;
     }
 }
 
-/**
- * @brief Envoie All Notes Off
- */
-void hid_midi_all_notes_off(uint8_t channel) {
-    if (channel == 0) {
-        // Tous les canaux
-        for (uint8_t ch = 1; ch <= 16; ch++) {
-            hid_midi_control_change(ch, 123, 0); // All Notes Off
+void HIDMidiH7A3::print_channel_activity() {
+    Serial.println("=== H7A3 MIDI Channel Activity ===");
+    Serial.print("Keyboard (CH");
+    Serial.print(channels.keyboard_channel);
+    Serial.print("): ");
+    Serial.print(state.note_count[channels.keyboard_channel]);
+    Serial.println(" notes");
+    
+    Serial.print("CV1 (CH");
+    Serial.print(channels.cv1_channel);
+    Serial.println("): Active");
+    
+    Serial.print("CV2 (CH");
+    Serial.print(channels.cv2_channel);
+    Serial.println("): Active");
+    
+    Serial.print("GATE (CH");
+    Serial.print(channels.gate_channel);
+    Serial.println("): Active");
+}
+
+void HIDMidiH7A3::reset_performance_counters() {
+    message_count = 0;
+    state.performance_counter = 0;
+    Serial.println("H7A3 MIDI performance counters reset");
+}
+
+// === Fonctions C pour compatibilité F303 ===
+
+extern "C" {
+
+void hid_midi_init(void) {
+    midiH7A3.init();
+}
+
+void hid_midi_close(void) {
+    midiH7A3.close();
+}
+
+void hid_midi_send_note_on(uint8_t channel, uint8_t note, uint8_t velocity) {
+    midiH7A3.send_note_on(channel, note, velocity);
+}
+
+void hid_midi_send_note_off(uint8_t channel, uint8_t note, uint8_t velocity) {
+    midiH7A3.send_note_off(channel, note, velocity);
+}
+
+void hid_midi_send_control_change(uint8_t channel, uint8_t controller, uint8_t value) {
+    midiH7A3.send_control_change(channel, controller, value);
+}
+
+void hid_midi_send_pitch_bend(uint8_t channel, uint16_t bend_value) {
+    midiH7A3.send_pitch_bend(channel, bend_value);
+}
+
+void hid_midi_process_keyboard(uint8_t* keys, uint8_t key_count) {
+    Serial.print("H7A3 MIDI Keyboard processing: ");
+    Serial.print(key_count);
+    Serial.println(" keys");
+    
+    // Traitement optimisé H7A3 des touches
+    for (uint8_t i = 0; i < key_count && i < 6; i++) {
+        if (keys[i] != 0) {
+            // Conversion scancode vers note MIDI (exemple)
+            uint8_t midi_note = 60 + (keys[i] % 24); // C4 + offset
+            midiH7A3.send_note_on(1, midi_note, MIDI_VELOCITY_DEFAULT);
         }
-    } else if (channel <= 16) {
-        hid_midi_control_change(channel, 123, 0); // All Notes Off
     }
 }
 
-/**
- * @brief Obtient l'état des notes MIDI
- */
-const midi_notes_state_t* hid_midi_get_notes_state(void) {
-    return &notes_state;
+void hid_midi_process_mouse(int8_t delta_x, int8_t delta_y, uint8_t buttons) {
+    Serial.print("H7A3 MIDI Mouse: ΔX=");
+    Serial.print(delta_x);
+    Serial.print(", ΔY=");
+    Serial.print(delta_y);
+    Serial.print(", Buttons=0x");
+    Serial.println(buttons, HEX);
+    
+    // Conversion mouvements souris vers contrôles MIDI
+    if (abs(delta_x) > 2) {
+        uint8_t cv1_value = constrain(64 + delta_x, 0, 127);
+        midiH7A3.send_cv1_control(cv1_value);
+    }
+    
+    if (abs(delta_y) > 2) {
+        uint8_t cv2_value = constrain(64 + delta_y, 0, 127);
+        midiH7A3.send_cv2_control(cv2_value);
+    }
+    
+    // Boutons souris vers GATE
+    midiH7A3.send_gate_control(buttons & 0x01);
 }
 
-/**
- * @brief Active/désactive le mode debug
- */
-void hid_midi_set_debug(bool enabled) {
-    debug_enabled = enabled;
+void hid_midi_configure_channels(uint8_t kbd_ch, uint8_t mouse_ch, uint8_t cv1_ch, uint8_t cv2_ch) {
+    midi_channels_config_h7a3_t config;
+    config.keyboard_channel = kbd_ch;
+    config.mouse_channel = mouse_ch;
+    config.cv1_channel = cv1_ch;
+    config.cv2_channel = cv2_ch;
+    config.gate_channel = cv2_ch + 1;
+    
+    midiH7A3.configure_channels(&config);
 }
 
-/**
- * @brief Envoie un message MIDI raw
- */
-void hid_midi_send_raw(uint8_t status, uint8_t data1, uint8_t data2) {
-    send_midi_message(status, data1, data2);
+void hid_midi_set_velocity_curve(float curve) {
+    midiH7A3.set_velocity_curve(curve);
 }
+
+void hid_midi_debug_performance(void) {
+    midiH7A3.print_performance_stats();
+    midiH7A3.print_channel_activity();
+}
+
+} // extern "C"

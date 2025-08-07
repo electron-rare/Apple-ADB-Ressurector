@@ -11,7 +11,8 @@
 #ifndef HID_KEYBOARD_H
 #define HID_KEYBOARD_H
 
-#include <cstdint>
+#include <stdint.h>
+#include <stdbool.h>
 #include <stdbool.h>
 #include "adb.h"
 
@@ -28,10 +29,10 @@
 #define KEY_MOD_RMETA  0x80
 
 /**
- * @struct hid_key_report
+ * @struct hid_key_report_kbd
  * @brief Structure représentant un rapport HID pour un clavier.
  */
-struct hid_key_report {
+struct hid_key_report_kbd {
     uint8_t modifiers; /**< Modificateurs actifs (Ctrl, Alt, etc.). */
     uint8_t keys[KEY_REPORT_KEYS_COUNT]; /**< Tableau des touches actives. */
 };
@@ -51,7 +52,7 @@ void hid_keyboard_close();
  * 
  * @param report Pointeur vers le rapport HID à envoyer.
  */
-void hid_keyboard_send_report(hid_key_report* report);
+void hid_keyboard_send_report(hid_key_report_kbd* report);
 
 /**
  * @brief Met à jour les touches du rapport HID à partir d'un registre ADB.
@@ -60,7 +61,7 @@ void hid_keyboard_send_report(hid_key_report* report);
  * @param reg Données du registre ADB.
  * @return true si le rapport a été modifié, false sinon.
  */
-bool hid_keyboard_set_keys_from_adb_register(hid_key_report* report, adb_data<adb_kb_keypress> reg);
+bool hid_keyboard_set_keys_from_adb_register(hid_key_report_kbd* report, adb_data<adb_kb_keypress> reg);
 
 /**
  * @brief Met à jour une touche spécifique dans le rapport HID.
@@ -70,7 +71,7 @@ bool hid_keyboard_set_keys_from_adb_register(hid_key_report* report, adb_data<ad
  * @param released Indique si la touche est relâchée.
  * @return true si le rapport a été modifié, false sinon.
  */
-bool hid_keyboard_update_key_in_report(hid_key_report* report, uint8_t hid_keycode, bool released);
+bool hid_keyboard_update_key_in_report(hid_key_report_kbd* report, uint8_t hid_keycode, bool released);
 
 /**
  * @brief Ajoute une touche au rapport HID.
@@ -79,7 +80,7 @@ bool hid_keyboard_update_key_in_report(hid_key_report* report, uint8_t hid_keyco
  * @param hid_keycode Code HID de la touche.
  * @return true si la touche a été ajoutée, false sinon.
  */
-bool hid_keyboard_add_key_to_report(hid_key_report* report, uint8_t hid_keycode);
+bool hid_keyboard_add_key_to_report(hid_key_report_kbd* report, uint8_t hid_keycode);
 
 /**
  * @brief Supprime une touche du rapport HID.
@@ -88,7 +89,7 @@ bool hid_keyboard_add_key_to_report(hid_key_report* report, uint8_t hid_keycode)
  * @param hid_keycode Code HID de la touche.
  * @return true si la touche a été supprimée, false sinon.
  */
-bool hid_keyboard_remove_key_from_report(hid_key_report* report, uint8_t hid_keycode);
+bool hid_keyboard_remove_key_from_report(hid_key_report_kbd* report, uint8_t hid_keycode);
 
 /**
  * @brief Met à jour les modificateurs dans le rapport HID.
@@ -98,7 +99,7 @@ bool hid_keyboard_remove_key_from_report(hid_key_report* report, uint8_t hid_key
  * @param pressed Indique si le modificateur est pressé (true) ou relâché (false).
  * @return true si le rapport a été modifié, false sinon.
  */
-bool hid_keyboard_update_modifier_in_report(hid_key_report* report, uint8_t modifier, bool pressed);
+bool hid_keyboard_update_modifier_in_report(hid_key_report_kbd* report, uint8_t modifier, bool pressed);
 
 #ifdef ARDUINO_ARCH_STM32
 // Configuration CV pour clavier musical (partage les sorties avec la souris)
@@ -138,7 +139,7 @@ uint16_t hid_keyboard_midi_note_to_cv(uint8_t midi_note);
  * @brief Traite les touches pour la sortie CV musicale
  * @param report Rapport HID du clavier
  */
-void hid_keyboard_process_cv_output(hid_key_report* report);
+void hid_keyboard_process_cv_output(hid_key_report_kbd* report);
 
 #endif
 
