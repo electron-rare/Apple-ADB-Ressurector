@@ -219,3 +219,51 @@ Et bien sûr, surtout merci à **Szymon Łopaciuk** pour l'inspiration initiale.
 Ce projet est sous licence GNU GPL v3. Voir le fichier [LICENSE](LICENSE) pour plus de détails.  
 
 ---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!-- CHANTIER:AUDIT START -->
+## Audit & Execution Plan (2026-03-10)
+
+### Snapshot
+- Priority: `P2`
+- Tech profile: `embedded`
+- Workflows: `yes`
+- Tests: `yes`
+- Debt markers: `1`
+- Source files: `23`
+
+### Corrections Prioritaires
+- [ ] Vérifier target PlatformIO et budget mémoire
+- [ ] Ajouter/fiabiliser les commandes de vérification automatiques.
+- [ ] Clore les points bloquants avant optimisation avancée.
+
+### Optimisation
+- [ ] Identifier le hotspot principal et mesurer avant/après.
+- [ ] Réduire la complexité des modules les plus touchés.
+
+### Mémoire chantier
+- Control plane: `/Users/electron/.codex/memories/electron_rare_chantier`
+- Repo card: `/Users/electron/.codex/memories/electron_rare_chantier/REPOS/Apple-ADB-Ressurector.md`
+
+<!-- CHANTIER:AUDIT END -->
